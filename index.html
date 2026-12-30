@@ -67,6 +67,11 @@ h2 small { color: var(--muted); letter-spacing: 0; font-weight: 400; margin-left
   position: absolute; inset: 0; display: grid; place-items: center; text-align: center;
   color: var(--muted); font-size: 13px; padding: 16px;
 }
+.cam .stale {
+  position: absolute; inset: 0 0 auto; padding: 8px 12px; font-size: 13px; line-height: 1.5;
+  color: var(--warn); background: var(--warn-bg); border-bottom: 1px solid var(--warn);
+}
+.cam .err[hidden], .cam .stale[hidden] { display: none; }
 .cam .meta { padding: 10px 12px; display: grid; gap: 2px; }
 .cam .name { font-weight: 600; }
 .cam .desc { color: var(--muted); font-size: 13px; }
@@ -359,7 +364,7 @@ footer { color: var(--muted); font-size: 12px; }
       <a href="https://www.toyota.co.jp/jpn/auto/passable_route/map/" target="_blank" rel="noopener">トヨタ 通れた道マップ<span>大規模災害時に公開</span></a>
       <a href="https://www.cbr.mlit.go.jp/hamamatsu/live_view_road/pc/" target="_blank" rel="noopener">国道1号の道路カメラ<span>浜松河川国道事務所</span></a>
       <a href="https://www.river.go.jp/" target="_blank" rel="noopener">川の防災情報<span>天竜川などの水位とカメラ（国交省）</span></a>
-      <a href="https://www.cam.shizuoka4.jp/" target="_blank" rel="noopener">静岡県 河川監視カメラ<span>県内の全カメラ</span></a>
+      <a href="https://www.cam.shizuoka4.jp/map.html" target="_blank" rel="noopener">静岡県 河川監視カメラ<span>県内の全カメラ</span></a>
     </div>
   </section>
 
@@ -428,12 +433,33 @@ const CAMS = {
   ],
 };
 
+// 静岡県のカメラは更新時刻を読めない（CORS 不可）ので、撮影時刻つきの過去画像が直近30分にあるかで判断する
+const freshChecks = [];
+const SHOT_MINUTES = [3, 4, 5, 6, 7, 8, 11, 12, 16, 17, 22, 23, 29, 30];
+const canLoad = (src) => new Promise((done) => {
+  const im = new Image();
+  im.onload = () => done(true);
+  im.onerror = () => done(false);
+  im.src = src;
+});
+async function hasRecentShot(latest) {
+  const base = latest.replace("_00.jpg", "");
+  const now = Date.now();
+  for (const m of SHOT_MINUTES) {
+    const t = new Date(now - m * 60000 + 9 * 3600000).toISOString(); // 日本時間
+    const day = t.slice(0, 10);
+    if (await canLoad(`${base}/${day.replace(/-/g, "/")}/${day.replace(/-/g, "")}${t.slice(11, 13)}${t.slice(14, 16)}00_00.jpg`)) return true;
+  }
+  return false;
+}
+function checkFresh() { freshChecks.forEach((f) => f()); }
+
 function card(c) {
   const el = document.createElement("article");
   el.className = "cam";
   const view = c.youtube
     ? `<div class="view wide"><iframe src="https://www.youtube.com/embed/${c.youtube}?mute=1&playsinline=1" title="${c.name}" allow="autoplay; encrypted-media; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen loading="lazy"></iframe></div>`
-    : `<a class="view" href="${c.link}" target="_blank" rel="noopener"><img alt="${c.name}のカメラ画像" data-src="${c.img}"><div class="err" hidden>画像を読み込めません<br>カメラの停止中か、通信できない状態です</div></a>`;
+    : `<a class="view" href="${c.link}" target="_blank" rel="noopener"><img alt="${c.name}のカメラ画像" data-src="${c.img}"><div class="err" hidden>画像を読み込めません<br>カメラの停止中か、通信できない状態です</div><div class="stale" hidden>30分以上、更新が止まっているようです。画像の中の撮影時刻を確かめてください</div></a>`;
   el.innerHTML = `${view}
     <div class="meta">
       <div class="name">${c.name}</div>
@@ -443,8 +469,12 @@ function card(c) {
   const img = el.querySelector("img");
   if (img) {
     const err = el.querySelector(".err");
-    img.addEventListener("load", () => { err.hidden = true; img.style.opacity = 1; });
-    img.addEventListener("error", () => { err.hidden = false; img.style.opacity = 0; });
+    const stale = el.querySelector(".stale");
+    let old = false;
+    const sync = () => { stale.hidden = !old || !err.hidden; };
+    img.addEventListener("load", () => { err.hidden = true; img.style.opacity = 1; sync(); });
+    img.addEventListener("error", () => { err.hidden = false; img.style.opacity = 0; sync(); });
+    if (c.img.startsWith(PREF)) freshChecks.push(async () => { old = !(await hasRecentShot(c.img)); sync(); });
   }
   return el;
 }
@@ -1392,17 +1422,18 @@ async function initElev() {
 function loadJMA() { loadWeather(); loadQuakes(); loadTrend(); loadTsunami(); loadRadar(); }
 let lastJMA = 0;
 
-document.getElementById("reload").addEventListener("click", () => { refresh(); loadJMA(); lastJMA = Date.now(); });
+document.getElementById("reload").addEventListener("click", () => { refresh(); checkFresh(); loadJMA(); lastJMA = Date.now(); });
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) return;
   refresh();
-  if (Date.now() - lastJMA > 5 * 60000) { loadJMA(); lastJMA = Date.now(); }
+  if (Date.now() - lastJMA > 5 * 60000) { checkFresh(); loadJMA(); lastJMA = Date.now(); }
 });
 refresh();
+checkFresh();
 loadJMA(); lastJMA = Date.now();
 initElev();
 setInterval(() => { if (!document.hidden) { refresh(); loadTsunami(); } }, 60000);
-setInterval(() => { if (!document.hidden) { loadJMA(); lastJMA = Date.now(); } }, 5 * 60000);
+setInterval(() => { if (!document.hidden) { checkFresh(); loadJMA(); lastJMA = Date.now(); } }, 5 * 60000);
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 </script>
 </body>
